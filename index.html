@@ -440,10 +440,14 @@ var HD=[['ВОЖДЬ ПЛЕМЕНИ',520,34,36,.85,62],['ЖРЕЦ ФАРАОНА
 var SK=[{i:'meteor',n:'МЕТЕОРИТЫ',f:'МЕТЕОРИТНЫЙ ДОЖДЬ',cd:20,c:'#ff8a3d',k:'Q'},{i:'freeze',n:'ЗАМОРОЗКА',f:'ЗАМОРОЗКА',cd:25,c:'#63e0e8',k:'W'},{i:'cry',n:'КЛИЧ',f:'БОЕВОЙ КЛИЧ',cd:18,c:'#6ee06a',k:'E'},{i:'retreat',n:'ОТСТУПИТЬ',f:'ОТСТУПЛЕНИЕ',cd:25,c:'#4fb3ff',k:'T'}];
 var EVC=[650,1200,2000,3000,4200,5600,7200,9000,11000];
 var UPD=[['food','ДОБЫЧА ЕДЫ','+26% приток еды',140,'food','#ff8a3d'],['hp','ПРОЧНОСТЬ БАЗЫ','+22% HP базы',160,'wall','#4fb3ff'],['turret','ТУРЕЛЬ','+30% урон, −7% откат',180,'turret','#ffc94a'],['start','СТАРТОВЫЙ ЗАПАС','+40 еды на старте',120,'chest','#6ee06a'],['greed','ЖАДНОСТЬ','+10% золота',150,'coin','#ffc94a'],['train','ТРЕНИРОВКА','+6% урон и HP юнитов',200,'blade','#ff4d5e']];
-var KEY='epohi_stable3';
+var KEY='epohi_stable3',CLOUD_KEY='epohi_progress_v1';
 var sv={coins:0,ep:0,stg:1,mx:[1,1,1,1,1,1,1,1,1,1],up:{food:0,hp:0,turret:0,start:0,greed:0,train:0},tl:0,maxTl:0,maxEp:0,maxFood:0,tutStep:0,df:0,wins:0,bk:0,bd:[0,0,0,0,0,0,0,0,0,0],bw:0,kills:0,mus:true,sfx:true,cards:{},chests:0,rp:0,run:{atk:0,def:0,eco:0,mag:0},rr:0};
 CD.forEach(function(c){sv.cards[c[0]]=0});
-try{var raw=localStorage.getItem(KEY)||localStorage.getItem('epohi_stable2');if(raw){var sd=JSON.parse(raw);if(sd){
+var defaultSave=JSON.parse(JSON.stringify(sv));
+var pkbSdk=null,cloudTimer=null,cloudBusy=false,cloudDirty=false,cloudBlocked=false,gameBooted=false;
+function applySaveData(sd,reset){
+if(!sd||typeof sd!=='object'||Array.isArray(sd))return false;
+if(reset)sv=JSON.parse(JSON.stringify(defaultSave));
 sv.coins=Math.max(0,+sd.coins||0);sv.ep=cl(+sd.ep||0,0,9);sv.stg=cl(+sd.stg||1,1,3);
 if(sd.mx)for(var i=0;i<10;i++)sv.mx[i]=cl(+sd.mx[i]||1,1,3);
 if(sd.up)UPD.forEach(function(u){sv.up[u[0]]=cl(+sd.up[u[0]]||0,0,10)});
@@ -454,10 +458,48 @@ sv.bw=Math.max(0,+sd.bw||0);sv.kills=Math.max(0,+sd.kills||0);
 sv.mus=sd.mus!==false;sv.sfx=sd.sfx!==false;
 if(sd.cards)CD.forEach(function(c){sv.cards[c[0]]=cl(+sd.cards[c[0]]||0,0,RAR[c[1]].m)});
 sv.chests=Math.max(0,+sd.chests||0);sv.rp=Math.max(0,+sd.rp||0);
-if(sd.run)BRK.forEach(function(b){sv.run[b]=cl(+sd.run[b]||0,0,6)});sv.rr=Math.max(0,+sd.rr||0)}}}catch(e){}
+if(sd.run)BRK.forEach(function(b){sv.run[b]=cl(+sd.run[b]||0,0,6)});sv.rr=Math.max(0,+sd.rr||0);
 for(var q0=0;q0<10;q0++)if(sv.bd[q0])sv.mx[q0]=3;
 sv.stg=cl(sv.stg,1,sv.mx[sv.ep]);sv.maxEp=Math.max(sv.maxEp,sv.ep);
-function save(){try{localStorage.setItem(KEY,JSON.stringify(sv))}catch(e){}}
+return true;
+}
+try{var raw=localStorage.getItem(KEY)||localStorage.getItem('epohi_stable2');if(raw)applySaveData(JSON.parse(raw),false)}catch(e){}
+function flushCloud(){
+if(!pkbSdk||!pkbSdk.storage||!cloudDirty||cloudBusy||cloudBlocked)return Promise.resolve(false);
+cloudBusy=true;cloudDirty=false;
+return Promise.resolve().then(function(){return pkbSdk.storage.flush()}).then(function(res){
+if(!res||!res.success){cloudDirty=true;var why=res&&res.reason||'UNKNOWN';console.warn('[Pikabu] Cloud save failed:',why);if(why==='REVISION_CONFLICT'||why==='QUOTA_EXCEEDED')cloudBlocked=true;return false}return true;
+}).catch(function(err){cloudDirty=true;console.warn('[Pikabu] Cloud save error:',err);return false}).then(function(ok){
+cloudBusy=false;if(cloudDirty&&!cloudBlocked){if(cloudTimer)clearTimeout(cloudTimer);cloudTimer=setTimeout(flushCloud,whyRetryDelay())}return ok;
+});
+}
+function whyRetryDelay(){return 8000}
+function save(){
+var data='';try{data=JSON.stringify(sv);localStorage.setItem(KEY,data)}catch(e){}
+if(pkbSdk&&pkbSdk.storage&&!cloudBlocked){try{
+var bytes=typeof TextEncoder!=='undefined'?new TextEncoder().encode(data).byteLength:unescape(encodeURIComponent(data)).length;
+if(bytes>190*1024){console.warn('[Pikabu] Save payload approaches the 200 KB cloud limit:',bytes);return}
+pkbSdk.storage.set(CLOUD_KEY,sv);cloudDirty=true;if(cloudTimer)clearTimeout(cloudTimer);cloudTimer=setTimeout(flushCloud,4000);
+}catch(e){console.warn('[Pikabu] Could not queue cloud save:',e)}}
+}
+async function initPikabuSdk(){
+try{
+if(!window.PkbSDK){await new Promise(function(resolve){var settled=false,sc=document.createElement('script');function done(){if(settled)return;settled=true;resolve()}sc.src='https://games.pikabu.ru/sdk/sdk.js';sc.async=true;sc.onload=done;sc.onerror=done;document.head.appendChild(sc);setTimeout(done,6000)})}
+if(!window.PkbSDK||typeof window.PkbSDK.init!=='function')return null;
+var sdk=await Promise.race([window.PkbSDK.init(),new Promise(function(resolve){setTimeout(function(){resolve(null)},6000)})]);
+if(!sdk)return null;
+if(sdk.storage&&typeof sdk.storage.get==='function'&&typeof sdk.storage.set==='function'){
+var cloud=sdk.storage.get(CLOUD_KEY);
+if(cloud&&typeof cloud==='object'&&!Array.isArray(cloud)){
+applySaveData(cloud,true);try{localStorage.setItem(KEY,JSON.stringify(sv))}catch(e){}
+}else{
+sdk.storage.set(CLOUD_KEY,sv);cloudDirty=true;await Promise.resolve(sdk.storage.flush()).then(function(res){if(!res||!res.success){cloudDirty=true;console.warn('[Pikabu] Initial cloud migration failed:',res&&res.reason||'UNKNOWN');if(cloudTimer)clearTimeout(cloudTimer);cloudTimer=setTimeout(flushCloud,8000)}else cloudDirty=false}).catch(function(err){cloudDirty=true;console.warn('[Pikabu] Initial cloud migration error:',err);if(cloudTimer)clearTimeout(cloudTimer);cloudTimer=setTimeout(flushCloud,8000)});
+}
+if(typeof sdk.on==='function')sdk.on('storageSaveError',function(reason){console.warn('[Pikabu] Cloud storage error:',reason);if(reason==='REVISION_CONFLICT'||reason==='QUOTA_EXCEEDED')cloudBlocked=true});
+}
+return sdk;
+}catch(e){console.warn('[Pikabu] SDK unavailable; local save remains active:',e);return null}
+}
 function cv_(i){return sv.cards[i]||0}
 function rl_(b){return sv.run[b]||0}
 function hr_(b,n){return rl_(b)>=n}
@@ -474,6 +516,7 @@ for(var k=0;k<n;k++){var w=Math.random()*2-1;b0=.997*b0+.029*w;b1=.985*b1+.032*w
 start:function(){if(!this.ac0())return;if(this.ac.state==='suspended'){try{this.ac.resume()}catch(e){}}
 if(!this.started){this.started=true;this.nextT=this.ac.currentTime+.06;this.step=0;this.bar=0;var self=this;if(this.mTimer)clearInterval(this.mTimer);this.mTimer=setInterval(function(){self.sched()},30)}},
 resume:function(){this.start()},
+pause:function(){if(this.ac&&this.ac.state==='running'){try{var p=this.ac.suspend();if(p&&p.catch)p.catch(function(){})}catch(e){}}},
 setMus:function(v){this.mus=v;sv.mus=v;save();if(this.ac&&this.mg){try{this.mg.gain.setTargetAtTime(v?.42:0,this.ac.currentTime,.05)}catch(e){}}},
 setSfx:function(v){this.sfx=v;sv.sfx=v;save();if(this.ac&&this.sg){try{this.sg.gain.setTargetAtTime(v?.5:0,this.ac.currentTime,.05)}catch(e){}}},
 setMode:function(m){if(this.mode===m)return;this.mode=m;this.step=0;this.bar=0;if(this.ac)this.nextT=this.ac.currentTime+.06},
@@ -1329,8 +1372,8 @@ h+='</div>';el.innerHTML=h}
 Game.prototype.toMenu=function(){this.st='menu';this.hold.s=-1;this.kh={};closeMo();
 $('battle').classList.remove('on');$('menu').classList.add('on');Snd.setMode('menu');renderMenu();Snd.ui();
 if(sv.tutStep===3){setTimeout(function(){if(G.st==='menu')tutShow(3)},400)}};
-Game.prototype.pause=function(){if(this.st!=='battle'||this.tutPause)return;this.st='paused';this.hold.s=-1;this.kh={};$('mPause').classList.add('on');Snd.ui()};
-Game.prototype.resume=function(){if(this.st!=='paused')return;this.st='battle';closeMo();this.last=performance.now();Snd.ui()};
+Game.prototype.pause=function(){if(this.st!=='battle'||this.tutPause)return;this.st='paused';this.hold.s=-1;this.kh={};$('mPause').classList.add('on');Snd.ui();Snd.pause()};
+Game.prototype.resume=function(){if(this.st!=='paused')return;this.st='battle';closeMo();this.last=performance.now();Snd.resume();Snd.ui()};
 Game.prototype.fx2=function(x,c){for(var i=0;i<7;i++){var a=rn(0,TAU),s=rn(40,130);
 new Pt({x:x,y:-16,vx:Math.cos(a)*s,vy:Math.sin(a)*s-50,r:rn(2,3.6),c:c,life:.36,sh:'shard',rot:rn(0,TAU),vr:rn(-8,8)})}
 new Pt({x:x,y:-16,r:20,c:c,life:.32,g:0,sh:'ring',gl:1})};
@@ -1947,24 +1990,30 @@ if(e.code==='KeyT'){G.cast('retreat');return}
 if(e.code==='Space'){G.pause();e.preventDefault();return}}
 if(e.code==='KeyR'&&G.st!=='menu'&&!tutActive)G.start()});
 window.addEventListener('keyup',function(e){var n=['Digit1','Digit2','Digit3'].indexOf(e.code);if(n>=0)delete G.kh[n]});
-window.addEventListener('blur',function(){G.hold.s=-1;G.kh={};
+window.addEventListener('blur',function(){G.hold.s=-1;G.kh={};Snd.pause();if(G.st==='battle'&&!tutActive)G.pause();
 var q=document.querySelectorAll('.sc2.hd');for(var i=0;i<q.length;i++)q[i].classList.remove('hd')});
+window.addEventListener('focus',function(){if(!document.hidden&&G.st!=='paused')Snd.resume()});
+window.addEventListener('pagehide',function(){if(cloudTimer)clearTimeout(cloudTimer);flushCloud();Snd.pause()});
 window.addEventListener('pointerup',function(){G.hold.s=-1;
 var q=document.querySelectorAll('.sc2.hd');for(var i=0;i<q.length;i++)q[i].classList.remove('hd')});
 window.addEventListener('resize',function(){if(G.st!=='menu')G.resize();if(tutActive)tutShow(sv.tutStep)});
 window.addEventListener('orientationchange',function(){setTimeout(function(){if(G.st!=='menu')G.resize()},240)});
 if(window.ResizeObserver){try{new ResizeObserver(function(){if(G.st!=='menu')G.resize()}).observe($('field'))}catch(e){}}
-document.addEventListener('visibilitychange',function(){if(document.hidden&&G.st==='battle'&&!tutActive)G.pause()});
+document.addEventListener('visibilitychange',function(){if(document.hidden){Snd.pause();if(G.st==='battle'&&!tutActive)G.pause();if(cloudTimer)clearTimeout(cloudTimer);flushCloud()}else if(G.st!=='paused')Snd.resume()});
 document.addEventListener('pointerdown',function(){Snd.start()},{once:true});
 document.addEventListener('contextmenu',function(e){if(e.target.closest&&e.target.closest('.sc2,.ac2'))e.preventDefault()});
 document.addEventListener('dblclick',function(e){e.preventDefault()},{passive:false});
 document.addEventListener('gesturestart',function(e){e.preventDefault()});
 $('err').onclick=function(){this.style.display='none'}}
 /* ================= BOOT ================= */
+(async function(){
+try{pkbSdk=await initPikabuSdk()}catch(e){pkbSdk=null;console.warn('[Pikabu] SDK init skipped:',e)}
 try{bind();for(var bi=0;bi<10;bi++){};Snd.mus=sv.mus;Snd.sfx=sv.sfx;volUI();Snd.setMode('menu');
 renderMenu();drawDio(0);requestAnimationFrame(dioLoop);
-G.run=true;G.last=performance.now();requestAnimationFrame(G._lp);
+G.run=true;G.last=performance.now();requestAnimationFrame(G._lp);gameBooted=true;
+if(pkbSdk&&typeof pkbSdk.gameStarted==='function'){try{pkbSdk.gameStarted()}catch(e){console.warn('[Pikabu] gameStarted failed:',e)}}
 if(sv.tutStep===0&&sv.wins===0&&sv.kills===0){setTimeout(function(){if(G.st==='menu')G.start()},700)}
 }catch(e){showErr('boot: '+e.message)}
+})();
 })();
 </script></body></html>
