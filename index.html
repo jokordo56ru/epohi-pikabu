@@ -339,7 +339,7 @@ html,body{height:100%;width:100%;overflow:hidden;overscroll-behavior:none;backgr
 <div class="mo" id="mRes"><div class="sh"><h2 id="rT"></h2><div class="su" id="rS"></div>
 <div class="rw"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="url(#gc)" stroke="#1a1a2e" stroke-width="1.8"/><circle cx="12" cy="12" r="4" fill="#8a5c12" stroke="#1a1a2e" stroke-width="1.2"/></svg>+<b id="rC">0</b></div>
 <div id="report"></div>
-<div class="un" id="rU" style="display:none"></div><div class="mr"><button class="btn al" id="bMenu">В МЕНЮ</button><button class="btn" id="bAgain">В БОЙ</button></div></div></div>
+<div class="un" id="rU" style="display:none"></div><div class="mr" id="adActions" style="display:none"><button class="btn my" id="bReward" style="width:100%">СМОТРЕТЬ РЕКЛАМУ · +50% ЗОЛОТА</button></div><div class="mr"><button class="btn al" id="bMenu">В МЕНЮ</button><button class="btn" id="bAgain">В БОЙ</button></div></div></div>
 <div class="mo" id="mStats"><div class="sh"><h2 style="color:var(--go)">🏆 ЗАЛ СЛАВЫ</h2><div class="su">Рекорды за всё время</div>
 <div class="stgrid" id="stGrid"></div>
 <div class="mr"><button class="btn al" id="bStClose">ЗАКРЫТЬ</button></div></div></div>
@@ -445,6 +445,7 @@ var sv={coins:0,ep:0,stg:1,mx:[1,1,1,1,1,1,1,1,1,1],up:{food:0,hp:0,turret:0,sta
 CD.forEach(function(c){sv.cards[c[0]]=0});
 var defaultSave=JSON.parse(JSON.stringify(sv));
 var pkbSdk=null,cloudTimer=null,cloudBusy=false,cloudDirty=false,cloudBlocked=false,gameBooted=false;
+var adState={activeMs:0,lastFullscreenActiveMs:0,adBusy:false,resultCoins:0,resultId:0,rewardClaimed:false};
 function applySaveData(sd,reset){
 if(!sd||typeof sd!=='object'||Array.isArray(sd))return false;
 if(reset)sv=JSON.parse(JSON.stringify(defaultSave));
@@ -499,6 +500,39 @@ if(typeof sdk.on==='function')sdk.on('storageSaveError',function(reason){console
 }
 return sdk;
 }catch(e){console.warn('[Pikabu] SDK unavailable; local save remains active:',e);return null}
+}
+async function prepareRewardedAd(coins,resultId){
+var wrap=$('adActions'),btn=$('bReward');if(!wrap||!btn)return;
+wrap.style.display='none';btn.disabled=true;
+var ad=pkbSdk&&pkbSdk.ads&&pkbSdk.ads.rewarded;
+if(!ad||!ad.isSupported||coins<=0||adState.rewardClaimed||G.st!=='result')return;
+try{var can=await ad.canShow();if(can&&resultId===adState.resultId&&G.st==='result'&&!adState.adBusy&&!adState.rewardClaimed){wrap.style.display='';btn.disabled=false}}
+catch(e){console.warn('[Pikabu] Rewarded availability check failed:',e)}
+}
+async function showRewardedAd(){
+var wrap=$('adActions'),btn=$('bReward'),ad=pkbSdk&&pkbSdk.ads&&pkbSdk.ads.rewarded;
+if(!ad||adState.adBusy||adState.rewardClaimed||G.st!=='result')return;
+var resultId=adState.resultId;adState.adBusy=true;if(btn)btn.disabled=true;
+try{
+var can=await ad.canShow();if(!can||resultId!==adState.resultId||G.st!=='result'){if(wrap)wrap.style.display='none';return}
+Snd.pause();var result=await ad.show();
+if(result&&result.rendered&&result.reward&&resultId===adState.resultId&&!adState.rewardClaimed){
+var bonus=Math.max(1,Math.round(adState.resultCoins*.5));sv.coins+=bonus;save();adState.rewardClaimed=true;S('rC',fN(adState.resultCoins+bonus));if(wrap)wrap.style.display='none';
+}else{if(wrap)wrap.style.display='none';console.warn('[Pikabu] Rewarded ad did not grant a reward:',result&&result.reason||'NOT_REWARDED')}
+}catch(e){if(wrap)wrap.style.display='none';console.warn('[Pikabu] Rewarded ad failed:',e)}
+finally{adState.adBusy=false;if(G.st==='result'||G.st==='menu')Snd.resume()}
+}
+async function maybeShowFullscreenAtResult(resultId){
+var ad=pkbSdk&&pkbSdk.ads&&pkbSdk.ads.fullscreen;
+if(!ad||!ad.isSupported||adState.adBusy||adState.activeMs-adState.lastFullscreenActiveMs<120000)return;
+adState.adBusy=true;
+try{
+var can=await ad.canShow();if(!can||resultId!==adState.resultId||G.st!=='result')return;
+Snd.pause();var result=await ad.show();
+if(result&&result.rendered)adState.lastFullscreenActiveMs=adState.activeMs;
+else console.warn('[Pikabu] Fullscreen ad was not rendered:',result&&result.reason||'UNKNOWN');
+}catch(e){console.warn('[Pikabu] Fullscreen ad failed:',e)}
+finally{adState.adBusy=false;if(G.st==='result'||G.st==='menu')Snd.resume();if(G.st==='result')prepareRewardedAd(adState.resultCoins,adState.resultId)}
 }
 function cv_(i){return sv.cards[i]||0}
 function rl_(b){return sv.run[b]||0}
@@ -1339,14 +1373,14 @@ var note='';
 if(won){sv.wins++;
 if(this.isBoss){sv.bk++;if(!sv.bd[sv.ep]){sv.bd[sv.ep]=1;sv.rp++;note='БОСС ПОВЕРЖЕН · +1 ОЧКО РУН · '+(sv.ep<9?'ЭВОЛЮЦИЯ ОТКРЫТА':'НОВАЯ ЛИНИЯ ОТКРЫТА')}else note='БОСС ПОВЕРЖЕН СНОВА'}
 else if(sv.stg<STG){sv.stg++;sv.mx[sv.ep]=Math.max(sv.mx[sv.ep],sv.stg);note='ОТКРЫТ ЭТАП '+(sv.ep+1)+'-'+sv.stg+(sv.stg===STG?' · БОСС':'')}}
-if(this.wave>sv.bw)sv.bw=this.wave;save();this.fls=.7;this.shk=14;won?Snd.win():Snd.lose();
+if(this.wave>sv.bw)sv.bw=this.wave;adState.activeMs+=Math.max(0,this.stat?this.stat.t:0)*1000;adState.resultCoins=tot;adState.resultId++;adState.rewardClaimed=false;var adResultId=adState.resultId;var adWrap=$('adActions');if(adWrap)adWrap.style.display='none';save();this.fls=.7;this.shk=14;won?Snd.win():Snd.lose();
 S('rT',won?(this.isBoss?'БОСС ПОВЕРЖЕН':'БАЗА ВРАГА ПАЛА'):'ТВОЯ БАЗА ПАЛА');
 var rt=$('rT');if(rt)rt.className=won?'w':'l';
 S('rS',won?'Этап '+(sv.ep+1)+'-'+sv.stg+' пройден на волне '+this.wave+'.':'Оборона прорвана на волне '+this.wave+'. Качай руны и возвращайся.');
 S('rC',fN(tot));
 buildReport();
 var u=$('rU');if(u){if(note){u.style.display='block';u.textContent=note}else u.style.display='none'}
-$('mRes').classList.add('on')};
+$('mRes').classList.add('on');prepareRewardedAd(tot,adResultId);maybeShowFullscreenAtResult(adResultId)};
 function buildReport(){var el=$('report');if(!el)return;var st=G.stat;
 if(!st){el.innerHTML='';return}
 var tot=st.dmg.unit+st.dmg.hero+st.dmg.turret+st.dmg.skill;
@@ -1954,6 +1988,7 @@ var p=$('bPause');if(p)p.innerHTML=svg('pause')}
 function bind(){
 $('bFight').onclick=function(){Snd.start();G.start()};
 $('bAgain').onclick=function(){Snd.start();G.start()};
+$('bReward').onclick=function(){showRewardedAd()};
 $('bMenu').onclick=function(){G.toMenu()};
 $('bPause').onclick=function(){G.pause()};
 $('bRes').onclick=function(){G.resume()};
